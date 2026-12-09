@@ -1,7 +1,8 @@
--- verko. v1.3 | by aunvek & GPT-6.2
+-- verko. v1.4 | by aunvek & GPT-6.2
 local Players = game:GetService('Players')
 local RunService = game:GetService('RunService')
 local UIS = game:GetService('UserInputService')
+local HttpService = game:GetService('HttpService')
 local me = Players.LocalPlayer
 if not me then return end
 local env = _G
@@ -40,6 +41,77 @@ local state = { Aim = false, ESP = false, Team = true, Wall = true,
     Crosshair = true, FPS = true, ShowFOV = true, ESPTeam = false, ESPBox = true,
     Radius = 120, Smooth = 8, AimPart = 'Head',
     MaxDistance = 250, MaxAngle = 12, MaxSpeed = 90 }
+
+-- Configuration is local to this Roblox account and executor workspace.
+local configKey = 'verko_config_' .. tostring(me.UserId)
+local configFile = configKey .. '.json'
+local defaults = table.clone(state)
+local limits = {
+    Radius = {20, 250}, Smooth = {1, 30}, MaxDistance = {25, 500},
+    MaxAngle = {2, 25}, MaxSpeed = {20, 180},
+}
+local layout = { x = 35, y = 90, page = 'combat' }
+local function finite(n)
+    return type(n) == 'number' and n == n and math.abs(n) < math.huge
+end
+local function applyConfig(data)
+    if type(data) ~= 'table' or data.schema ~= 1 or type(data.settings) ~= 'table' then
+        return false
+    end
+    for key, default in pairs(defaults) do
+        local value = data.settings[key]
+        if type(default) == 'boolean' and type(value) == 'boolean' then
+            state[key] = value
+        elseif limits[key] and finite(value) then
+            state[key] = math.clamp(math.floor(value + .5), limits[key][1], limits[key][2])
+        elseif key == 'AimPart' and (value == 'Head' or value == 'Body') then
+            state[key] = value
+        end
+    end
+    if type(data.layout) == 'table' then
+        if finite(data.layout.x) then layout.x = math.clamp(math.floor(data.layout.x), 0, 10000) end
+        if finite(data.layout.y) then layout.y = math.clamp(math.floor(data.layout.y), 0, 10000) end
+        local page = data.layout.page
+        if page == 'combat' or page == 'visual' or page == 'misc' then layout.page = page end
+    end
+    return true
+end
+local fileReader, fileWriter = readfile, writefile
+local diskAvailable = type(fileReader) == 'function' and type(fileWriter) == 'function'
+local configStatus = diskAvailable and 'CONFIG: local' or 'CONFIG: sessão'
+local configLabel
+local function setConfigStatus(value)
+    configStatus = value
+    if configLabel and configLabel.Parent then configLabel.Text = value end
+end
+local function loadConfig()
+    local loaded = false
+    if type(fileReader) == 'function' then
+        local ok, raw = pcall(fileReader, configFile)
+        if ok and type(raw) == 'string' and #raw <= 32768 then
+            local decoded, data = pcall(function() return HttpService:JSONDecode(raw) end)
+            if decoded then loaded = applyConfig(data) end
+        end
+    end
+    if not loaded then applyConfig(env[configKey]) end
+end
+local function saveConfig()
+    local data = {schema = 1, settings = table.clone(state), layout = table.clone(layout)}
+    env[configKey] = data
+    if not diskAvailable then
+        setConfigStatus('CONFIG: sessão')
+        return false
+    end
+    local ok = pcall(function()
+        local raw = HttpService:JSONEncode(data)
+        fileWriter(configFile, raw)
+        -- Detect failed/silent writes before claiming persistence.
+        assert(fileReader(configFile) == raw, 'configuration verification failed')
+    end)
+    setConfigStatus(ok and 'CONFIG: salva' or 'CONFIG: sessão / erro')
+    return ok
+end
+loadConfig()
 local parent = me:WaitForChild('PlayerGui', 10)
 if not parent then warn('[verko] PlayerGui unavailable'); return end
 local old = parent:FindFirstChild('verko_v11')
@@ -55,9 +127,21 @@ local espLayer = ui('Frame', gui, {
     BackgroundTransparency = 1, BorderSizePixel = 0, Active = false, ZIndex = 1,
 })
 local panel = ui('Frame', gui, {
-    Position = UDim2.fromOffset(35, 90), Size = UDim2.fromOffset(340, 470),
+    Position = UDim2.fromOffset(layout.x, layout.y), Size = UDim2.fromOffset(340, 470),
     BackgroundColor3 = C.bg, BorderSizePixel = 0, Active = true, ZIndex = 3,
 })
+local function clampPanel()
+    local camera = workspace.CurrentCamera
+    if camera then
+        local view = camera.ViewportSize
+        if view.X > 0 and view.Y > 0 then
+            layout.x = math.clamp(layout.x, 0, math.max(0, view.X - 70))
+            layout.y = math.clamp(layout.y, 0, math.max(0, view.Y - 50))
+        end
+    end
+    panel.Position = UDim2.fromOffset(layout.x, layout.y)
+end
+clampPanel()
 ui('UIStroke', panel, { Color = C.edge, Thickness = 1 })
 local header = ui('Frame', panel, {
     Size = UDim2.new(1, 0, 0, 78), BackgroundTransparency = 1, Active = true,
@@ -124,7 +208,7 @@ local function toggle(key, title, y)
         value.Text = state[key] and 'ON' or 'OFF'
         value.BackgroundColor3 = state[key] and C.red or C.edge
     end
-    pageConnect(btn.Activated, function() state[key] = not state[key]; paint() end)
+    pageConnect(btn.Activated, function() state[key] = not state[key]; paint(); saveConfig() end)
     paint()
 end
 local function numeric(title, key, y, low, high)
@@ -140,13 +224,15 @@ local function numeric(title, key, y, low, high)
         local x = tonumber(input.Text)
         if x and x == x and math.abs(x) < math.huge then state[key] = math.clamp(math.floor(x + .5), low, high) end
         input.Text = tostring(state[key])
+        saveConfig()
     end)
 end
 local renderPage
 renderPage = function(page)
+    layout.page = page
     disconnectAll(pageConnections)
     area.CanvasPosition = Vector2.zero
-    area.CanvasSize = UDim2.fromOffset(0, page == 'combat' and 405 or 260)
+    area.CanvasSize = UDim2.fromOffset(0, page == 'combat' and 405 or (page == 'misc' and 305 or 260))
     for _, child in ipairs(area:GetChildren()) do child:Destroy() end
     for name, btn in pairs(tabButtons) do
         btn.BackgroundColor3 = name == page and C.red or C.item
@@ -167,6 +253,7 @@ renderPage = function(page)
         pageConnect(btn.Activated, function()
             state.AimPart = state.AimPart == 'Head' and 'Body' or 'Head'
             paint()
+            saveConfig()
         end)
         paint()
         numeric('Distância máx. (studs)', 'MaxDistance', 280, 25, 500)
@@ -186,7 +273,19 @@ renderPage = function(page)
         caption('Insert: mostrar/ocultar', 87)
         caption('Botão direito: mira se ativada', 119)
         caption('Reexecutar substitui sessão.', 162)
-        caption('verko. v1.3', 192)
+        configLabel = caption(configStatus, 192)
+        local reset = ui('TextButton', area, {
+            Position = UDim2.fromOffset(0, 227), Size = UDim2.new(1, 0, 0, 32),
+            Text = 'Restaurar padrões', TextColor3 = C.text, BackgroundColor3 = C.item,
+            Font = Enum.Font.Code, TextSize = 12, BorderSizePixel = 0,
+        })
+        pageConnect(reset.Activated, function()
+            for key, value in pairs(defaults) do state[key] = value end
+            layout.x, layout.y = 35, 90
+            clampPanel()
+            renderPage('misc')
+            saveConfig()
+        end)
     end
 end
 for i, page in ipairs({ 'combat', 'visual', 'misc' }) do
@@ -197,11 +296,12 @@ for i, page in ipairs({ 'combat', 'visual', 'misc' }) do
         BackgroundColor3 = C.item, BorderSizePixel = 0,
     })
     tabButtons[page] = btn
-    connect(btn.Activated, function() renderPage(page) end)
+    connect(btn.Activated, function() renderPage(page); saveConfig() end)
 end
 local hud
 local function cleanup()
     if not alive then return end
+    saveConfig()
     alive = false
     disconnectAll(pageConnections)
     disconnectAll(connections)
@@ -216,7 +316,7 @@ end
 env.verko_cleanup = cleanup
 ui('TextLabel', panel, {
     Position = UDim2.new(0, 14, 1, -32), Size = UDim2.new(1, -110, 0, 26),
-    Text = 'build / v1.3', Font = Enum.Font.Code, TextSize = 11,
+    Text = 'build / v1.4', Font = Enum.Font.Code, TextSize = 11,
     TextColor3 = C.mute, BackgroundTransparency = 1,
     TextXAlignment = Enum.TextXAlignment.Left,
 })
@@ -411,12 +511,16 @@ connect(UIS.InputChanged, function(input)
         if view then
             local x = math.clamp(origin.X.Offset + delta.X, 0, math.max(0, view.X - 70))
             local y = math.clamp(origin.Y.Offset + delta.Y, 0, math.max(0, view.Y - 50))
+            layout.x, layout.y = x, y
             panel.Position = UDim2.fromOffset(x, y)
         end
     end
 end)
 connect(UIS.InputEnded, function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+    if input.UserInputType == Enum.UserInputType.MouseButton1 and dragging then
+        dragging = false
+        saveConfig()
+    end
 end)
 connect(UIS.InputBegan, function(input, captured)
     if not captured and input.KeyCode == Enum.KeyCode.Insert then
@@ -476,4 +580,5 @@ RunService:UnbindFromRenderStep('verko_render')
 RunService:BindToRenderStep('verko_render', Enum.RenderPriority.Camera.Value + 1, function(dt)
     guarded('render', frame, dt)
 end)
-renderPage('combat')
+renderPage(layout.page)
+saveConfig()
