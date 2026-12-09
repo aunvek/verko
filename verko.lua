@@ -1,4 +1,4 @@
--- verko. v1.2 | by aunvek & GPT-6.2
+-- verko. v1.3 | by aunvek & GPT-6.2
 local Players = game:GetService('Players')
 local RunService = game:GetService('RunService')
 local UIS = game:GetService('UserInputService')
@@ -7,7 +7,16 @@ if not me then return end
 local env = _G
 pcall(function() if type(getgenv) == 'function' then env = getgenv() end end)
 if type(env.verko_cleanup) == 'function' then pcall(env.verko_cleanup) end
-local connections, highlights, overlays, alive = {}, {}, {}, true
+local connections, pageConnections, highlights, overlays, alive = {}, {}, {}, {}, true
+local function disconnectAll(list)
+    for _, c in ipairs(list) do c:Disconnect() end
+    table.clear(list)
+end
+local function pageConnect(signal, callback)
+    local c = signal:Connect(callback)
+    pageConnections[#pageConnections + 1] = c
+    return c
+end
 local function connect(signal, callback)
     local c = signal:Connect(callback)
     connections[#connections + 1] = c
@@ -29,10 +38,14 @@ local C = {
 }
 local state = { Aim = false, ESP = false, Team = true, Wall = true,
     Crosshair = true, FPS = true, ShowFOV = true, ESPTeam = false, ESPBox = true,
-    Radius = 130, Smooth = 8, AimPart = 'Head' }
-local parent = me:WaitForChild('PlayerGui')
+    Radius = 120, Smooth = 8, AimPart = 'Head',
+    MaxDistance = 250, MaxAngle = 12, MaxSpeed = 90 }
+local parent = me:WaitForChild('PlayerGui', 10)
+if not parent then warn('[verko] PlayerGui unavailable'); return end
 local old = parent:FindFirstChild('verko_v11')
 if old then old:Destroy() end
+local oldHUD = parent:FindFirstChild('verko_hud')
+if oldHUD then oldHUD:Destroy() end
 local gui = ui('ScreenGui', parent, {
     Name = 'verko_v11', IgnoreGuiInset = true, ResetOnSpawn = false, DisplayOrder = 20,
     ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
@@ -42,7 +55,7 @@ local espLayer = ui('Frame', gui, {
     BackgroundTransparency = 1, BorderSizePixel = 0, Active = false, ZIndex = 1,
 })
 local panel = ui('Frame', gui, {
-    Position = UDim2.fromOffset(35, 90), Size = UDim2.fromOffset(340, 440),
+    Position = UDim2.fromOffset(35, 90), Size = UDim2.fromOffset(340, 470),
     BackgroundColor3 = C.bg, BorderSizePixel = 0, Active = true, ZIndex = 3,
 })
 ui('UIStroke', panel, { Color = C.edge, Thickness = 1 })
@@ -74,9 +87,11 @@ local tabs = ui('Frame', panel, {
     Position = UDim2.fromOffset(14, 84), Size = UDim2.new(1, -28, 0, 34),
     BackgroundTransparency = 1,
 })
-local area = ui('Frame', panel, {
+local area = ui('ScrollingFrame', panel, {
     Position = UDim2.fromOffset(14, 128), Size = UDim2.new(1, -28, 1, -171),
-    BackgroundTransparency = 1,
+    BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
+    ScrollBarImageColor3 = C.red, CanvasSize = UDim2.fromOffset(0, 420),
+    ScrollingDirection = Enum.ScrollingDirection.Y,
 })
 local tabButtons = {}
 local function caption(value, y)
@@ -109,7 +124,7 @@ local function toggle(key, title, y)
         value.Text = state[key] and 'ON' or 'OFF'
         value.BackgroundColor3 = state[key] and C.red or C.edge
     end
-    connect(btn.Activated, function() state[key] = not state[key]; paint() end)
+    pageConnect(btn.Activated, function() state[key] = not state[key]; paint() end)
     paint()
 end
 local function numeric(title, key, y, low, high)
@@ -121,14 +136,17 @@ local function numeric(title, key, y, low, high)
         ClearTextOnFocus = false, BorderSizePixel = 0,
     })
     ui('UIStroke', input, { Color = C.edge })
-    connect(input.FocusLost, function()
+    pageConnect(input.FocusLost, function()
         local x = tonumber(input.Text)
-        if x then state[key] = math.clamp(math.floor(x + .5), low, high) end
+        if x and x == x and math.abs(x) < math.huge then state[key] = math.clamp(math.floor(x + .5), low, high) end
         input.Text = tostring(state[key])
     end)
 end
 local renderPage
 renderPage = function(page)
+    disconnectAll(pageConnections)
+    area.CanvasPosition = Vector2.zero
+    area.CanvasSize = UDim2.fromOffset(0, page == 'combat' and 405 or 260)
     for _, child in ipairs(area:GetChildren()) do child:Destroy() end
     for name, btn in pairs(tabButtons) do
         btn.BackgroundColor3 = name == page and C.red or C.item
@@ -138,7 +156,7 @@ renderPage = function(page)
         toggle('Aim', 'Mira (botão direito)', 27)
         toggle('Team', 'Checar equipe', 69)
         toggle('Wall', 'Checar obstáculos', 111)
-        numeric('FOV (pixels)', 'Radius', 163, 20, 500)
+        numeric('FOV (pixels)', 'Radius', 163, 20, 250)
         numeric('Suavização (1-30)', 'Smooth', 199, 1, 30)
         local btn = ui('TextButton', area, {
             Position = UDim2.fromOffset(0, 235), Size = UDim2.new(1, 0, 0, 30),
@@ -146,11 +164,15 @@ renderPage = function(page)
             TextSize = 12, BorderSizePixel = 0,
         })
         local function paint() btn.Text = 'Alvo: ' .. (state.AimPart == 'Head' and 'Cabeça' or 'Corpo') .. ' [trocar]' end
-        connect(btn.Activated, function()
+        pageConnect(btn.Activated, function()
             state.AimPart = state.AimPart == 'Head' and 'Body' or 'Head'
             paint()
         end)
         paint()
+        numeric('Distância máx. (studs)', 'MaxDistance', 280, 25, 500)
+        numeric('Ângulo máx. (graus)', 'MaxAngle', 318, 2, 25)
+        numeric('Velocidade (graus/s)', 'MaxSpeed', 356, 20, 180)
+        caption('Role para ajustar os limites.', 385)
     elseif page == 'visual' then
         caption('VISUAL / DESTAQUES', 0)
         toggle('ESP', 'ESP', 27)
@@ -164,7 +186,7 @@ renderPage = function(page)
         caption('Insert: mostrar/ocultar', 87)
         caption('Botão direito: mira se ativada', 119)
         caption('Reexecutar substitui sessão.', 162)
-        caption('verko. v1.2', 192)
+        caption('verko. v1.3', 192)
     end
 end
 for i, page in ipairs({ 'combat', 'visual', 'misc' }) do
@@ -177,18 +199,24 @@ for i, page in ipairs({ 'combat', 'visual', 'misc' }) do
     tabButtons[page] = btn
     connect(btn.Activated, function() renderPage(page) end)
 end
+local hud
 local function cleanup()
     if not alive then return end
     alive = false
-    for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+    disconnectAll(pageConnections)
+    disconnectAll(connections)
+    RunService:UnbindFromRenderStep('verko_render')
     for _, h in pairs(highlights) do pcall(function() h:Destroy() end) end
+    if hud then hud:Destroy() end
     gui:Destroy()
+    table.clear(highlights)
+    table.clear(overlays)
     if env.verko_cleanup == cleanup then env.verko_cleanup = nil end
 end
 env.verko_cleanup = cleanup
 ui('TextLabel', panel, {
     Position = UDim2.new(0, 14, 1, -32), Size = UDim2.new(1, -110, 0, 26),
-    Text = 'build / v1.2', Font = Enum.Font.Code, TextSize = 11,
+    Text = 'build / v1.3', Font = Enum.Font.Code, TextSize = 11,
     TextColor3 = C.mute, BackgroundTransparency = 1,
     TextXAlignment = Enum.TextXAlignment.Left,
 })
@@ -198,11 +226,19 @@ local close = ui('TextButton', panel, {
     TextColor3 = C.text, BackgroundColor3 = C.red, BorderSizePixel = 0,
 })
 connect(close.Activated, cleanup)
-local fps = ui('TextLabel', gui, {
-    Position = UDim2.fromOffset(10, 10), Size = UDim2.fromOffset(100, 23),
-    Text = 'FPS: --', TextSize = 13, Font = Enum.Font.Code,
-    TextColor3 = C.text, BackgroundTransparency = 1,
+hud = ui('ScreenGui', parent, {
+    Name = 'verko_hud', IgnoreGuiInset = false, ResetOnSpawn = false,
+    DisplayOrder = 1000, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 })
+local fps = ui('TextLabel', hud, {
+    AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 12),
+    Size = UDim2.fromOffset(104, 25), ZIndex = 10,
+    Text = 'FPS: --', TextSize = 13, Font = Enum.Font.Code,
+    TextColor3 = C.text, BackgroundColor3 = C.bg, BackgroundTransparency = .08,
+    BorderSizePixel = 0, TextStrokeTransparency = .7,
+})
+ui('UIStroke', fps, {Color = C.red, Thickness = 1})
+ui('UICorner', fps, {CornerRadius = UDim.new(0, 4)})
 local ring = ui('Frame', gui, {
     AnchorPoint = Vector2.new(.5, .5), BackgroundTransparency = 1,
     BorderSizePixel = 0,
@@ -235,17 +271,29 @@ local function wallClear(cam, character, part)
     local hit = workspace:Raycast(cam.CFrame.Position, part.Position - cam.CFrame.Position, params)
     return not hit or hit.Instance:IsDescendantOf(character)
 end
+local function effectiveRadius(cam)
+    return math.min(math.clamp(state.Radius, 20, 250),
+        math.max(1, math.min(cam.ViewportSize.X, cam.ViewportSize.Y) * .28))
+end
+local function aimAngle(cam, part)
+    local delta = part.Position - cam.CFrame.Position
+    if delta.Magnitude < .01 or delta.Magnitude > state.MaxDistance then return nil end
+    local angle = math.acos(math.clamp(cam.CFrame.LookVector:Dot(delta.Unit), -1, 1))
+    if angle > math.rad(state.MaxAngle) then return nil end
+    return angle
+end
 local function nearest(cam)
-    local chosen, smallest = nil, state.Radius
+    local radius = effectiveRadius(cam)
+    local chosen, smallest = nil, radius
     local middle = cam.ViewportSize * .5
     for _, p in ipairs(Players:GetPlayers()) do
         local ch = p.Character
         local hum = ch and ch:FindFirstChildOfClass('Humanoid')
-        if opponent(p, state.Team) and hum and hum.Health > 0 then
+        if opponent(p, state.Team) and ch and ch:IsDescendantOf(workspace) and hum and hum.Health > 0 then
             for _, part in ipairs(aimParts(ch)) do
                 local point, onScreen = cam:WorldToViewportPoint(part.Position)
                 local distance = (Vector2.new(point.X, point.Y) - middle).Magnitude
-                if onScreen and point.Z > 0 and distance <= state.Radius
+                if onScreen and point.Z > 0 and distance <= radius and aimAngle(cam, part)
                     and (not state.Wall or wallClear(cam, ch, part)) then
                     if distance < smallest then chosen, smallest = part, distance end
                     break -- Prefer chest/torso before alternate body parts.
@@ -359,7 +407,12 @@ end)
 connect(UIS.InputChanged, function(input)
     if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
         local delta = input.Position - start
-        panel.Position = origin + UDim2.fromOffset(delta.X, delta.Y)
+        local view = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize
+        if view then
+            local x = math.clamp(origin.X.Offset + delta.X, 0, math.max(0, view.X - 70))
+            local y = math.clamp(origin.Y.Offset + delta.Y, 0, math.max(0, view.Y - 50))
+            panel.Position = UDim2.fromOffset(x, y)
+        end
     end
 end)
 connect(UIS.InputEnded, function(input)
@@ -374,7 +427,31 @@ connect(Players.PlayerRemoving, function(p)
     clearESP(p)
 end)
 local elapsed, frames, espElapsed = 0, 0, 0
-connect(RunService.RenderStepped, function(dt)
+local lastWarnings = {}
+local function guarded(name, fn, ...)
+    local ok, err = pcall(fn, ...)
+    if not ok and (not lastWarnings[name] or os.clock() - lastWarnings[name] >= 5) then
+        lastWarnings[name] = os.clock()
+        warn('[verko/' .. name .. '] ' .. tostring(err))
+    end
+end
+local function steer(cam, dt)
+    if not state.Aim or not UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+        or UIS:GetFocusedTextBox() or dragging then return end
+    local part = nearest(cam)
+    if not part or not part.Parent then return end
+    local angle = aimAngle(cam, part)
+    if not angle or angle < .0001 then return end
+    local current = cam.CFrame
+    local direction = (part.Position - current.Position).Unit
+    -- Rotate about the shortest arc; never translate the camera or reset its roll.
+    local axis = current.LookVector:Cross(direction)
+    if axis.Magnitude < .000001 then return end
+    local step = math.min(angle, angle * (1 - math.exp(-dt * 25 / state.Smooth)),
+        math.rad(state.MaxSpeed) * math.min(dt, .05))
+    cam.CFrame = CFrame.new(current.Position) * CFrame.fromAxisAngle(axis.Unit, step) * current.Rotation
+end
+local function frame(dt)
     if not alive then return end
     local cam = workspace.CurrentCamera
     if not cam then return end
@@ -382,7 +459,8 @@ connect(RunService.RenderStepped, function(dt)
     cross.Position = UDim2.fromOffset(middle.X, middle.Y)
     cross.Visible = state.Crosshair
     ring.Position = UDim2.fromOffset(middle.X, middle.Y)
-    ring.Size = UDim2.fromOffset(state.Radius * 2, state.Radius * 2)
+    local radius = effectiveRadius(cam)
+    ring.Size = UDim2.fromOffset(radius * 2, radius * 2)
     ring.Visible = state.ShowFOV
     fps.Visible = state.FPS
     elapsed, frames, espElapsed = elapsed + dt, frames + 1, espElapsed + dt
@@ -390,14 +468,12 @@ connect(RunService.RenderStepped, function(dt)
         fps.Text = string.format('FPS: %d', math.floor(frames / elapsed + .5))
         frames, elapsed = 0, 0
     end
-    if espElapsed >= .1 then refreshESP(); espElapsed = 0 end
-    if next(overlays) then renderESP(cam) end
-    if state.Aim and UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
-        local part = nearest(cam)
-        if part then
-            local goal = CFrame.lookAt(cam.CFrame.Position, part.Position)
-            cam.CFrame = cam.CFrame:Lerp(goal, 1 - math.exp(-dt * 25 / state.Smooth))
-        end
-    end
+    guarded('aim', steer, cam, dt)
+    if espElapsed >= .1 then guarded('esp-refresh', refreshESP); espElapsed = 0 end
+    if next(overlays) then guarded('esp-render', renderESP, cam) end
+end
+RunService:UnbindFromRenderStep('verko_render')
+RunService:BindToRenderStep('verko_render', Enum.RenderPriority.Camera.Value + 1, function(dt)
+    guarded('render', frame, dt)
 end)
 renderPage('combat')
