@@ -1,4 +1,4 @@
--- verko. v1.5 | by aunvek & GPT-6.2
+-- verko. v1.6 | by aunvek & GPT-6.2
 local Players = game:GetService('Players')
 local RunService = game:GetService('RunService')
 local UIS = game:GetService('UserInputService')
@@ -10,7 +10,7 @@ pcall(function() if type(getgenv) == 'function' then env = getgenv() end end)
 if type(env.verko_cleanup) == 'function' then pcall(env.verko_cleanup) end
 local connections, pageConnections, highlights, overlays, alive = {}, {}, {}, {}, true
 local function disconnectAll(list)
-    for _, c in ipairs(list) do c:Disconnect() end
+    for _, c in ipairs(list) do pcall(function() c:Disconnect() end) end
     table.clear(list)
 end
 local function pageConnect(signal, callback)
@@ -103,11 +103,12 @@ local function readConfig(path)
     return data, raw
 end
 local lastSignature
+local configKeys = {}
+for key in pairs(defaults) do configKeys[#configKeys + 1] = key end
+table.sort(configKeys)
 local function signature()
-    local keys, values = {}, {}
-    for key in pairs(defaults) do keys[#keys + 1] = key end
-    table.sort(keys)
-    for _, key in ipairs(keys) do values[#values + 1] = key .. '=' .. tostring(state[key]) end
+    local values = {}
+    for _, key in ipairs(configKeys) do values[#values + 1] = key .. '=' .. tostring(state[key]) end
     values[#values + 1] = tostring(layout.x)
     values[#values + 1] = tostring(layout.y)
     values[#values + 1] = layout.page
@@ -139,7 +140,12 @@ local function saveConfig()
         fileWriter(configFile, raw)
         assert(fileReader(configFile) == raw, 'configuration verification failed')
     end)
-    if ok then lastSignature = fingerprint end
+    if ok then
+        lastSignature = fingerprint
+    else
+        -- A subsequent change or shutdown can retry a failed write.
+        lastSignature = nil
+    end
     setConfigStatus(ok and 'salva' or 'sessão / erro')
     return ok
 end
@@ -162,13 +168,16 @@ local panel = ui('Frame', gui, {
     Position = UDim2.fromOffset(layout.x, layout.y), Size = UDim2.fromOffset(340, 470),
     BackgroundColor3 = C.bg, BorderSizePixel = 0, Active = true, ZIndex = 3,
 })
+local panelScale = ui('UIScale', panel, {Scale = 1})
 local function clampPanel()
     local camera = workspace.CurrentCamera
     if camera then
         local view = camera.ViewportSize
         if view.X > 0 and view.Y > 0 then
-            layout.x = math.clamp(layout.x, 0, math.max(0, view.X - 70))
-            layout.y = math.clamp(layout.y, 0, math.max(0, view.Y - 50))
+            local scale = math.min(1, math.max(.2, (view.X - 16) / 340), math.max(.2, (view.Y - 16) / 470))
+            panelScale.Scale = scale
+            layout.x = math.clamp(layout.x, 0, math.max(0, view.X - 340 * scale))
+            layout.y = math.clamp(layout.y, 0, math.max(0, view.Y - 470 * scale))
         end
     end
     panel.Position = UDim2.fromOffset(layout.x, layout.y)
@@ -280,10 +289,12 @@ local function cycle(key, title, y, labels)
 end
 local renderPage
 renderPage = function(page)
+    local focus = UIS:GetFocusedTextBox()
+    if focus and focus:IsDescendantOf(area) then focus:ReleaseFocus() end
     layout.page = page
     disconnectAll(pageConnections)
     area.CanvasPosition = Vector2.zero
-    local heights = {combat = 345, visual = 285, hud = 325, misc = 155}
+    local heights = {combat = 345, visual = 240, hud = 350, misc = 155}
     area.CanvasSize = UDim2.fromOffset(0, heights[page] or 345)
     for _, child in ipairs(area:GetChildren()) do child:Destroy() end
     for name, btn in pairs(tabButtons) do
@@ -346,14 +357,16 @@ end
 local hud
 local function cleanup()
     if not alive then return end
-    saveConfig()
+    local focus = UIS:GetFocusedTextBox()
+    if focus and focus:IsDescendantOf(area) then focus:ReleaseFocus() end
     alive = false
+    saveConfig()
     disconnectAll(pageConnections)
     disconnectAll(connections)
     RunService:UnbindFromRenderStep('verko_render')
     for _, h in pairs(highlights) do pcall(function() h:Destroy() end) end
-    if hud then hud:Destroy() end
-    gui:Destroy()
+    if hud then pcall(function() hud:Destroy() end) end
+    pcall(function() gui:Destroy() end)
     table.clear(highlights)
     table.clear(overlays)
     if env.verko_cleanup == cleanup then env.verko_cleanup = nil end
@@ -364,6 +377,12 @@ configLabel = ui('TextLabel', panel, {
     Text = configStatus, Font = Enum.Font.Code, TextSize = 11,
     TextColor3 = C.mute, BackgroundTransparency = 1,
     TextXAlignment = Enum.TextXAlignment.Left,
+})
+local version = ui('TextLabel', panel, {
+    Position = UDim2.new(1, -165, 1, -32), Size = UDim2.fromOffset(58, 26),
+    Text = 'v1.6', Font = Enum.Font.Code, TextSize = 11,
+    TextColor3 = C.mute, BackgroundTransparency = 1,
+    TextXAlignment = Enum.TextXAlignment.Right,
 })
 local close = ui('TextButton', panel, {
     Position = UDim2.new(1, -90, 1, -32), Size = UDim2.fromOffset(76, 25),
@@ -563,8 +582,8 @@ connect(UIS.InputChanged, function(input)
         local delta = input.Position - start
         local view = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize
         if view then
-            local x = math.clamp(origin.X.Offset + delta.X, 0, math.max(0, view.X - 70))
-            local y = math.clamp(origin.Y.Offset + delta.Y, 0, math.max(0, view.Y - 50))
+            local x = math.clamp(origin.X.Offset + delta.X, 0, math.max(0, view.X - 340 * panelScale.Scale))
+            local y = math.clamp(origin.Y.Offset + delta.Y, 0, math.max(0, view.Y - 470 * panelScale.Scale))
             layout.x, layout.y = x, y
             panel.Position = UDim2.fromOffset(x, y)
         end
@@ -586,6 +605,7 @@ connect(Players.PlayerRemoving, function(p)
 end)
 local elapsed, frames, espElapsed = 0, 0, 0
 local lastView
+local lastHudSignature
 local lastWarnings = {}
 local function guarded(name, fn, ...)
     local ok, err = pcall(fn, ...)
@@ -611,7 +631,7 @@ local function steer(cam, dt)
     cam.CFrame = CFrame.new(current.Position) * CFrame.fromAxisAngle(axis.Unit, step) * current.Rotation
 end
 local function frame(dt)
-    if not alive then return end
+    if not alive or not finite(dt) or dt <= 0 then return end
     local cam = workspace.CurrentCamera
     if not cam then return end
     if lastView ~= cam.ViewportSize then
@@ -620,21 +640,29 @@ local function frame(dt)
     end
     local middle = cam.ViewportSize * .5
     cross.Position = UDim2.fromOffset(middle.X, middle.Y)
-    cross.Visible = state.Crosshair
-    cross.Text = crossSymbols[state.CrossStyle]
-    cross.TextColor3 = crossColors[state.CrossColor]
-    cross.TextSize = state.CrossSize
-    cross.Size = UDim2.fromOffset(state.CrossSize + 6, state.CrossSize + 6)
     ring.Position = UDim2.fromOffset(middle.X, middle.Y)
     local radius = effectiveRadius(cam)
     ring.Size = UDim2.fromOffset(radius * 2, radius * 2)
-    ring.Visible = state.ShowFOV
-    ringStroke.Transparency = 1 - state.FOVOpacity / 100
-    fps.Visible = state.FPS
-    local right = state.FPSPosition == 'Right'
-    fps.AnchorPoint = Vector2.new(right and 1 or 0, 0)
-    fps.Position = UDim2.new(right and 1 or 0, right and -14 or 14, 0, 12)
-    fps.Size = UDim2.fromOffset(state.FrameTime and 180 or 104, 25)
+    local hudSignature = table.concat({
+        tostring(state.Crosshair), state.CrossStyle, state.CrossColor, tostring(state.CrossSize),
+        tostring(state.ShowFOV), tostring(state.FOVOpacity), tostring(state.FPS),
+        state.FPSPosition, tostring(state.FrameTime),
+    }, '|')
+    if hudSignature ~= lastHudSignature then
+        cross.Visible = state.Crosshair
+        cross.Text = crossSymbols[state.CrossStyle]
+        cross.TextColor3 = crossColors[state.CrossColor]
+        cross.TextSize = state.CrossSize
+        cross.Size = UDim2.fromOffset(state.CrossSize + 6, state.CrossSize + 6)
+        ring.Visible = state.ShowFOV
+        ringStroke.Transparency = 1 - state.FOVOpacity / 100
+        fps.Visible = state.FPS
+        local right = state.FPSPosition == 'Right'
+        fps.AnchorPoint = Vector2.new(right and 1 or 0, 0)
+        fps.Position = UDim2.new(right and 1 or 0, right and -14 or 14, 0, 12)
+        fps.Size = UDim2.fromOffset(state.FrameTime and 180 or 104, 25)
+        lastHudSignature = hudSignature
+    end
     elapsed, frames, espElapsed = elapsed + dt, frames + 1, espElapsed + dt
     if elapsed >= .5 then
         local count = math.floor(frames / elapsed + .5)
