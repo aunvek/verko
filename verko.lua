@@ -1,4 +1,4 @@
--- verko. v1.4 | by aunvek & GPT-6.2
+-- verko. v1.5 | by aunvek & GPT-6.2
 local Players = game:GetService('Players')
 local RunService = game:GetService('RunService')
 local UIS = game:GetService('UserInputService')
@@ -40,7 +40,10 @@ local C = {
 local state = { Aim = false, ESP = false, Team = true, Wall = true,
     Crosshair = true, FPS = true, ShowFOV = true, ESPTeam = false, ESPBox = true,
     Radius = 120, Smooth = 8, AimPart = 'Head',
-    MaxDistance = 250, MaxAngle = 12, MaxSpeed = 90 }
+    MaxDistance = 250, MaxAngle = 12, MaxSpeed = 90,
+    ESPHighlight = true, ESPName = true, ESPHealth = true,
+    CrossStyle = 'Cross', CrossSize = 20, CrossColor = 'White',
+    FOVOpacity = 65, FrameTime = false, FPSPosition = 'Right', MenuKey = 'Insert' }
 
 -- Configuration is local to this Roblox account and executor workspace.
 local configKey = 'verko_config_' .. tostring(me.UserId)
@@ -49,6 +52,12 @@ local defaults = table.clone(state)
 local limits = {
     Radius = {20, 250}, Smooth = {1, 30}, MaxDistance = {25, 500},
     MaxAngle = {2, 25}, MaxSpeed = {20, 180},
+    CrossSize = {8, 40}, FOVOpacity = {10, 100},
+}
+local choices = {
+    AimPart = {'Head', 'Body'}, CrossStyle = {'Cross', 'Dot', 'X'},
+    CrossColor = {'White', 'Red', 'Green'}, FPSPosition = {'Right', 'Left'},
+    MenuKey = {'Insert', 'RightShift', 'F8'},
 }
 local layout = { x = 35, y = 90, page = 'combat' }
 local function finite(n)
@@ -64,7 +73,7 @@ local function applyConfig(data)
             state[key] = value
         elseif limits[key] and finite(value) then
             state[key] = math.clamp(math.floor(value + .5), limits[key][1], limits[key][2])
-        elseif key == 'AimPart' and (value == 'Head' or value == 'Body') then
+        elseif choices[key] and table.find(choices[key], value) then
             state[key] = value
         end
     end
@@ -72,43 +81,66 @@ local function applyConfig(data)
         if finite(data.layout.x) then layout.x = math.clamp(math.floor(data.layout.x), 0, 10000) end
         if finite(data.layout.y) then layout.y = math.clamp(math.floor(data.layout.y), 0, 10000) end
         local page = data.layout.page
-        if page == 'combat' or page == 'visual' or page == 'misc' then layout.page = page end
+        if page == 'combat' or page == 'visual' or page == 'hud' or page == 'misc' then layout.page = page end
     end
     return true
 end
 local fileReader, fileWriter = readfile, writefile
 local diskAvailable = type(fileReader) == 'function' and type(fileWriter) == 'function'
-local configStatus = diskAvailable and 'CONFIG: local' or 'CONFIG: sessão'
+local configStatus = diskAvailable and 'local' or 'sessão'
 local configLabel
 local function setConfigStatus(value)
     configStatus = value
     if configLabel and configLabel.Parent then configLabel.Text = value end
 end
+local function readConfig(path)
+    if type(fileReader) ~= 'function' then return nil end
+    local ok, raw = pcall(fileReader, path)
+    if not ok or type(raw) ~= 'string' or #raw > 32768 then return nil end
+    local decoded, data = pcall(function() return HttpService:JSONDecode(raw) end)
+    if not decoded or type(data) ~= 'table' or data.schema ~= 1
+        or type(data.settings) ~= 'table' then return nil end
+    return data, raw
+end
+local lastSignature
+local function signature()
+    local keys, values = {}, {}
+    for key in pairs(defaults) do keys[#keys + 1] = key end
+    table.sort(keys)
+    for _, key in ipairs(keys) do values[#values + 1] = key .. '=' .. tostring(state[key]) end
+    values[#values + 1] = tostring(layout.x)
+    values[#values + 1] = tostring(layout.y)
+    values[#values + 1] = layout.page
+    return table.concat(values, '|')
+end
 local function loadConfig()
-    local loaded = false
-    if type(fileReader) == 'function' then
-        local ok, raw = pcall(fileReader, configFile)
-        if ok and type(raw) == 'string' and #raw <= 32768 then
-            local decoded, data = pcall(function() return HttpService:JSONDecode(raw) end)
-            if decoded then loaded = applyConfig(data) end
-        end
+    if applyConfig(env[configKey]) then return end
+    if applyConfig(readConfig(configFile)) then return end
+    if applyConfig(readConfig(configFile .. '.bak')) then
+        setConfigStatus('recuperada')
     end
-    if not loaded then applyConfig(env[configKey]) end
 end
 local function saveConfig()
     local data = {schema = 1, settings = table.clone(state), layout = table.clone(layout)}
     env[configKey] = data
     if not diskAvailable then
-        setConfigStatus('CONFIG: sessão')
+        setConfigStatus('sessão')
         return false
     end
+    local fingerprint = signature()
+    if lastSignature == fingerprint then return true end
     local ok = pcall(function()
         local raw = HttpService:JSONEncode(data)
+        local _, previous = readConfig(configFile)
+        if previous and previous ~= raw then
+            -- Keep the last readable snapshot; do not overwrite it with corrupt JSON.
+            pcall(fileWriter, configFile .. '.bak', previous)
+        end
         fileWriter(configFile, raw)
-        -- Detect failed/silent writes before claiming persistence.
         assert(fileReader(configFile) == raw, 'configuration verification failed')
     end)
-    setConfigStatus(ok and 'CONFIG: salva' or 'CONFIG: sessão / erro')
+    if ok then lastSignature = fingerprint end
+    setConfigStatus(ok and 'salva' or 'sessão / erro')
     return ok
 end
 loadConfig()
@@ -188,7 +220,7 @@ local function caption(value, y)
 end
 local function toggle(key, title, y)
     local btn = ui('TextButton', area, {
-        Position = UDim2.fromOffset(0, y), Size = UDim2.new(1, 0, 0, 35),
+        Position = UDim2.fromOffset(0, y), Size = UDim2.new(1, -6, 0, 35),
         BackgroundColor3 = C.item, BorderSizePixel = 0, Text = '',
         AutoButtonColor = false,
     })
@@ -227,55 +259,68 @@ local function numeric(title, key, y, low, high)
         saveConfig()
     end)
 end
+local function cycle(key, title, y, labels)
+    local btn = ui('TextButton', area, {
+        Position = UDim2.fromOffset(0, y), Size = UDim2.new(1, -6, 0, 35),
+        TextColor3 = C.text, BackgroundColor3 = C.item, Font = Enum.Font.Code,
+        TextSize = 12, BorderSizePixel = 0, AutoButtonColor = false,
+    })
+    ui('UIStroke', btn, {Color = C.edge})
+    local function paint()
+        btn.Text = title .. ': ' .. (labels and labels[state[key]] or state[key]) .. '  >'
+    end
+    pageConnect(btn.Activated, function()
+        local options = choices[key]
+        local index = table.find(options, state[key]) or 1
+        state[key] = options[index % #options + 1]
+        paint()
+        saveConfig()
+    end)
+    paint()
+end
 local renderPage
 renderPage = function(page)
     layout.page = page
     disconnectAll(pageConnections)
     area.CanvasPosition = Vector2.zero
-    area.CanvasSize = UDim2.fromOffset(0, page == 'combat' and 405 or (page == 'misc' and 305 or 260))
+    local heights = {combat = 345, visual = 285, hud = 325, misc = 155}
+    area.CanvasSize = UDim2.fromOffset(0, heights[page] or 345)
     for _, child in ipairs(area:GetChildren()) do child:Destroy() end
     for name, btn in pairs(tabButtons) do
         btn.BackgroundColor3 = name == page and C.red or C.item
     end
     if page == 'combat' then
-        caption('MIRA / CONFIG', 0)
-        toggle('Aim', 'Mira (botão direito)', 27)
-        toggle('Team', 'Checar equipe', 69)
-        toggle('Wall', 'Checar obstáculos', 111)
-        numeric('FOV (pixels)', 'Radius', 163, 20, 250)
-        numeric('Suavização (1-30)', 'Smooth', 199, 1, 30)
-        local btn = ui('TextButton', area, {
-            Position = UDim2.fromOffset(0, 235), Size = UDim2.new(1, 0, 0, 30),
-            TextColor3 = C.text, BackgroundColor3 = C.item, Font = Enum.Font.Code,
-            TextSize = 12, BorderSizePixel = 0,
-        })
-        local function paint() btn.Text = 'Alvo: ' .. (state.AimPart == 'Head' and 'Cabeça' or 'Corpo') .. ' [trocar]' end
-        pageConnect(btn.Activated, function()
-            state.AimPart = state.AimPart == 'Head' and 'Body' or 'Head'
-            paint()
-            saveConfig()
-        end)
-        paint()
-        numeric('Distância máx. (studs)', 'MaxDistance', 280, 25, 500)
-        numeric('Ângulo máx. (graus)', 'MaxAngle', 318, 2, 25)
-        numeric('Velocidade (graus/s)', 'MaxSpeed', 356, 20, 180)
-        caption('Role para ajustar os limites.', 385)
+        toggle('Aim', 'Aimbot', 0)
+        cycle('AimPart', 'Alvo', 40, {Head = 'Cabeça', Body = 'Corpo'})
+        toggle('Team', 'Team check', 80)
+        toggle('Wall', 'Wall check', 120)
+        numeric('FOV (px)', 'Radius', 165, 20, 250)
+        numeric('Smooth', 'Smooth', 200, 1, 30)
+        numeric('Distância (studs)', 'MaxDistance', 235, 25, 500)
+        numeric('Ângulo (°)', 'MaxAngle', 270, 2, 25)
+        numeric('Velocidade (°/s)', 'MaxSpeed', 305, 20, 180)
     elseif page == 'visual' then
-        caption('VISUAL / DESTAQUES', 0)
-        toggle('ESP', 'ESP', 27)
-        toggle('ESPBox', 'Box / nome / vida', 69)
-        toggle('ESPTeam', 'ESP: checar equipe', 111)
-        toggle('Crosshair', 'Crosshair', 153)
-        toggle('ShowFOV', 'Mostrar FOV', 195)
+        toggle('ESP', 'ESP', 0)
+        toggle('ESPHighlight', 'Highlight', 40)
+        toggle('ESPBox', 'Box', 80)
+        toggle('ESPName', 'Nome', 120)
+        toggle('ESPHealth', 'Vida', 160)
+        toggle('ESPTeam', 'Team check', 200)
+    elseif page == 'hud' then
+        toggle('Crosshair', 'Crosshair', 0)
+        cycle('CrossStyle', 'Estilo', 40, {Cross = '+', Dot = '•', X = '×'})
+        cycle('CrossColor', 'Cor', 80, {White = 'Branco', Red = 'Vermelho', Green = 'Verde'})
+        numeric('Tamanho', 'CrossSize', 122, 8, 40)
+        toggle('ShowFOV', 'Círculo FOV', 155)
+        numeric('Opacidade FOV (%)', 'FOVOpacity', 197, 10, 100)
+        toggle('FPS', 'FPS', 230)
+        toggle('FrameTime', 'Frame time', 270)
+        cycle('FPSPosition', 'FPS', 310, {Right = 'Direita', Left = 'Esquerda'})
+        area.CanvasSize = UDim2.fromOffset(0, 350)
     else
-        caption('MISC / SYSTEM', 0)
-        toggle('FPS', 'Mostrar FPS', 27)
-        caption('Insert: mostrar/ocultar', 87)
-        caption('Botão direito: mira se ativada', 119)
-        caption('Reexecutar substitui sessão.', 162)
-        configLabel = caption(configStatus, 192)
+        cycle('MenuKey', 'Tecla do menu', 0)
         local reset = ui('TextButton', area, {
-            Position = UDim2.fromOffset(0, 227), Size = UDim2.new(1, 0, 0, 32),
+            Position = UDim2.fromOffset(0, 45), Size = UDim2.new(1, -6, 0, 35),
             Text = 'Restaurar padrões', TextColor3 = C.text, BackgroundColor3 = C.item,
             Font = Enum.Font.Code, TextSize = 12, BorderSizePixel = 0,
         })
@@ -288,12 +333,12 @@ renderPage = function(page)
         end)
     end
 end
-for i, page in ipairs({ 'combat', 'visual', 'misc' }) do
+for i, page in ipairs({'combat', 'visual', 'hud', 'misc'}) do
     local btn = ui('TextButton', tabs, {
-        Position = UDim2.new((i - 1)/3, (i - 1)*2, 0, 0),
-        Size = UDim2.new(1/3, -4, 1, 0), Text = page,
+        Position = UDim2.new((i - 1)/4, 2, 0, 0),
+        Size = UDim2.new(1/4, -5, 1, 0), Text = page,
         TextColor3 = C.text, TextSize = 12, Font = Enum.Font.Code,
-        BackgroundColor3 = C.item, BorderSizePixel = 0,
+        BackgroundColor3 = C.item, BorderSizePixel = 0, AutoButtonColor = false,
     })
     tabButtons[page] = btn
     connect(btn.Activated, function() renderPage(page); saveConfig() end)
@@ -314,9 +359,9 @@ local function cleanup()
     if env.verko_cleanup == cleanup then env.verko_cleanup = nil end
 end
 env.verko_cleanup = cleanup
-ui('TextLabel', panel, {
+configLabel = ui('TextLabel', panel, {
     Position = UDim2.new(0, 14, 1, -32), Size = UDim2.new(1, -110, 0, 26),
-    Text = 'build / v1.4', Font = Enum.Font.Code, TextSize = 11,
+    Text = configStatus, Font = Enum.Font.Code, TextSize = 11,
     TextColor3 = C.mute, BackgroundTransparency = 1,
     TextXAlignment = Enum.TextXAlignment.Left,
 })
@@ -344,7 +389,9 @@ local ring = ui('Frame', gui, {
     BorderSizePixel = 0,
 })
 ui('UICorner', ring, { CornerRadius = UDim.new(1, 0) })
-ui('UIStroke', ring, { Color = C.red, Thickness = 1, Transparency = .15 })
+local ringStroke = ui('UIStroke', ring, { Color = C.red, Thickness = 1, Transparency = .35 })
+local crossSymbols = {Cross = '+', Dot = '•', X = '×'}
+local crossColors = {White = C.text, Red = Color3.fromRGB(230, 65, 75), Green = Color3.fromRGB(91, 220, 133)}
 local cross = ui('TextLabel', gui, {
     AnchorPoint = Vector2.new(.5, .5), Size = UDim2.fromOffset(22, 22),
     Text = '+', TextSize = 20, Font = Enum.Font.Code,
@@ -412,7 +459,7 @@ local function makeOverlay(p)
         Name = 'ESP_' .. p.UserId, BackgroundTransparency = 1,
         BorderSizePixel = 0, Visible = false, Active = false,
     })
-    ui('UIStroke', frame, {Color = C.red, Thickness = 1.5, Transparency = 0})
+    local border = ui('UIStroke', frame, {Color = C.red, Thickness = 1.5, Transparency = 0})
     local name = ui('TextLabel', frame, {
         Position = UDim2.new(.5, 0, 0, -18), AnchorPoint = Vector2.new(.5, 0),
         Size = UDim2.new(1, 100, 0, 16), Text = p.Name,
@@ -428,7 +475,7 @@ local function makeOverlay(p)
         Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(90, 205, 125),
         BorderSizePixel = 0,
     })
-    return {frame = frame, name = name, health = health}
+    return {frame = frame, name = name, health = health, track = track, border = border}
 end
 local function refreshESP()
     for _, p in ipairs(Players:GetPlayers()) do
@@ -441,7 +488,7 @@ local function refreshESP()
                 clearESP(p)
             else
                 local marker = highlights[p]
-                if not marker or not marker.Parent or marker.Adornee ~= ch then
+                if state.ESPHighlight and (not marker or not marker.Parent or marker.Adornee ~= ch) then
                     if marker then marker:Destroy() end
                     marker = ui('Highlight', ch, {
                         Name = 'verko_esp', Adornee = ch, Enabled = true,
@@ -450,10 +497,14 @@ local function refreshESP()
                         DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
                     })
                     highlights[p] = marker
+                elseif not state.ESPHighlight and marker then
+                    marker:Destroy()
+                    highlights[p] = nil
                 end
-                if state.ESPBox and not overlays[p] then
+                local useOverlay = state.ESPBox or state.ESPName or state.ESPHealth
+                if useOverlay and not overlays[p] then
                     overlays[p] = makeOverlay(p)
-                elseif not state.ESPBox and overlays[p] then
+                elseif not useOverlay and overlays[p] then
                     overlays[p].frame:Destroy()
                     overlays[p] = nil
                 end
@@ -466,7 +517,7 @@ local function renderESP(cam)
         local ch = p.Character
         local hum = ch and ch:FindFirstChildOfClass('Humanoid')
         overlay.frame.Visible = false
-        if state.ESP and state.ESPBox and opponent(p, state.ESPTeam)
+        if state.ESP and (state.ESPBox or state.ESPName or state.ESPHealth) and opponent(p, state.ESPTeam)
             and ch and hum and hum.Health > 0 then
             local cf, size = ch:GetBoundingBox()
             local center = cam:WorldToViewportPoint(cf.Position)
@@ -491,6 +542,9 @@ local function renderESP(cam)
                 if valid and maxX > 0 and maxY > 0 and minX < view.X and minY < view.Y then
                     overlay.frame.Position = UDim2.fromOffset(minX, minY)
                     overlay.frame.Size = UDim2.fromOffset(math.max(2, maxX-minX), math.max(2, maxY-minY))
+                    overlay.border.Enabled = state.ESPBox
+                    overlay.name.Visible = state.ESPName
+                    overlay.track.Visible = state.ESPHealth
                     overlay.health.Size = UDim2.fromScale(1, math.clamp(hum.Health / math.max(1, hum.MaxHealth), 0, 1))
                     overlay.frame.Visible = true
                 end
@@ -523,7 +577,7 @@ connect(UIS.InputEnded, function(input)
     end
 end)
 connect(UIS.InputBegan, function(input, captured)
-    if not captured and input.KeyCode == Enum.KeyCode.Insert then
+    if not captured and not UIS:GetFocusedTextBox() and input.KeyCode == Enum.KeyCode[state.MenuKey] then
         panel.Visible = not panel.Visible
     end
 end)
@@ -531,6 +585,7 @@ connect(Players.PlayerRemoving, function(p)
     clearESP(p)
 end)
 local elapsed, frames, espElapsed = 0, 0, 0
+local lastView
 local lastWarnings = {}
 local function guarded(name, fn, ...)
     local ok, err = pcall(fn, ...)
@@ -559,21 +614,39 @@ local function frame(dt)
     if not alive then return end
     local cam = workspace.CurrentCamera
     if not cam then return end
+    if lastView ~= cam.ViewportSize then
+        lastView = cam.ViewportSize
+        clampPanel()
+    end
     local middle = cam.ViewportSize * .5
     cross.Position = UDim2.fromOffset(middle.X, middle.Y)
     cross.Visible = state.Crosshair
+    cross.Text = crossSymbols[state.CrossStyle]
+    cross.TextColor3 = crossColors[state.CrossColor]
+    cross.TextSize = state.CrossSize
+    cross.Size = UDim2.fromOffset(state.CrossSize + 6, state.CrossSize + 6)
     ring.Position = UDim2.fromOffset(middle.X, middle.Y)
     local radius = effectiveRadius(cam)
     ring.Size = UDim2.fromOffset(radius * 2, radius * 2)
     ring.Visible = state.ShowFOV
+    ringStroke.Transparency = 1 - state.FOVOpacity / 100
     fps.Visible = state.FPS
+    local right = state.FPSPosition == 'Right'
+    fps.AnchorPoint = Vector2.new(right and 1 or 0, 0)
+    fps.Position = UDim2.new(right and 1 or 0, right and -14 or 14, 0, 12)
+    fps.Size = UDim2.fromOffset(state.FrameTime and 180 or 104, 25)
     elapsed, frames, espElapsed = elapsed + dt, frames + 1, espElapsed + dt
     if elapsed >= .5 then
-        fps.Text = string.format('FPS: %d', math.floor(frames / elapsed + .5))
+        local count = math.floor(frames / elapsed + .5)
+        fps.Text = state.FrameTime and string.format('%d FPS  |  %.1f ms', count, elapsed / math.max(1, frames) * 1000)
+            or string.format('%d FPS', count)
         frames, elapsed = 0, 0
     end
     guarded('aim', steer, cam, dt)
-    if espElapsed >= .1 then guarded('esp-refresh', refreshESP); espElapsed = 0 end
+    if espElapsed >= .1 then
+        if state.ESP or next(highlights) or next(overlays) then guarded('esp-refresh', refreshESP) end
+        espElapsed = 0
+    end
     if next(overlays) then guarded('esp-render', renderESP, cam) end
 end
 RunService:UnbindFromRenderStep('verko_render')
