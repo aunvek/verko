@@ -12,21 +12,20 @@ Luau client utilities. Combat, visuals & HUD.
 loadstring(game:HttpGet("https://raw.githubusercontent.com/aunvek/verko/main/verko.lua"))()
 ```
 
-## v1.4
+## v1.5
 
-- Combat — head / body targeting, adaptive FOV, distance and angular limits, rotation speed, smoothing, team and visibility filters.
-- Visuals — ESP highlight, 2D box, name, health bar and independent team filter.
-- HUD — crosshair, independent top-right FPS overlay, draggable panel and Insert shortcut.
-
-- Config — per-account local JSON, automatic restore, session fallback and reset.
+| Module | Features |
+| --- | --- |
+| Combat | Head/body, adaptive FOV, smoothing, distance, angle and speed limits, filters |
+| Visual | Independent highlight, box, names, health and team filter |
+| HUD | Crosshair styles, color and size, FOV opacity, FPS, frame time and placement |
+| Misc | Configurable menu key, reset, automatic local configuration |
 
 ## Configuration
 
-Preferences are saved automatically on changes to `verko_config_<UserId>.json` in the executor workspace. The file contains settings and panel layout only. If filesystem access is unavailable, preferences are retained in memory for the current session. Reset is available under `misc`.
+Local per-account JSON (`verko_config_<UserId>.json`). Automatic restore, backup and session fallback. Compatible with v1.4 settings.
 
-## Status
-
-v1.4 · Runtime validation pending. Use in authorized environments; review remote code before execution.
+Runtime validation pending. Use only in authorized environments; review remote code before execution.
 
 ---
 
