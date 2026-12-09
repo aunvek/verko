@@ -12,7 +12,7 @@ Luau client utilities. Combat, visuals & HUD.
 loadstring(game:HttpGet("https://raw.githubusercontent.com/aunvek/verko/main/verko.lua"))()
 ```
 
-## v1.5
+## v1.6
 
 | Module | Features |
 | --- | --- |
@@ -21,11 +21,17 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/aunvek/verko/main/ver
 | HUD | Crosshair styles, color and size, FOV opacity, FPS, frame time and placement |
 | Misc | Configurable menu key, reset, automatic local configuration |
 
+## Controls
+
+- Right mouse button — aim assist (when enabled).
+- Insert — menu (default; configurable).
+- Close — unload and save settings.
+
 ## Configuration
 
-Local per-account JSON (`verko_config_<UserId>.json`). Automatic restore, backup and session fallback. Compatible with v1.4 settings.
+Local per-account JSON (`verko_config_<UserId>.json`). Automatic restore, backup and session fallback. Compatible with v1.4 and v1.5 settings.
 
-Runtime validation pending. Use only in authorized environments; review remote code before execution.
+Release candidate · Runtime validation pending. Use only in authorized environments; review remote code before execution.
 
 ---
 
