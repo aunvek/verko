@@ -1,5 +1,4 @@
--- verko. v1.1 | by aunvek & GPT-6.2
--- Luau: prototipo para experiencias autorizadas; nao verificado no Solara.
+-- verko. v1.2 | by aunvek & GPT-6.2
 local Players = game:GetService('Players')
 local RunService = game:GetService('RunService')
 local UIS = game:GetService('UserInputService')
@@ -8,7 +7,7 @@ if not me then return end
 local env = _G
 pcall(function() if type(getgenv) == 'function' then env = getgenv() end end)
 if type(env.verko_cleanup) == 'function' then pcall(env.verko_cleanup) end
-local connections, highlights, alive = {}, {}, true
+local connections, highlights, overlays, alive = {}, {}, {}, true
 local function connect(signal, callback)
     local c = signal:Connect(callback)
     connections[#connections + 1] = c
@@ -29,18 +28,22 @@ local C = {
     red = Color3.fromRGB(149, 35, 46),
 }
 local state = { Aim = false, ESP = false, Team = true, Wall = true,
-    Crosshair = true, FPS = true, ShowFOV = true,
+    Crosshair = true, FPS = true, ShowFOV = true, ESPTeam = false, ESPBox = true,
     Radius = 130, Smooth = 8, AimPart = 'Head' }
 local parent = me:WaitForChild('PlayerGui')
 local old = parent:FindFirstChild('verko_v11')
 if old then old:Destroy() end
 local gui = ui('ScreenGui', parent, {
-    Name = 'verko_v11', IgnoreGuiInset = true, ResetOnSpawn = false,
+    Name = 'verko_v11', IgnoreGuiInset = true, ResetOnSpawn = false, DisplayOrder = 20,
     ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+})
+local espLayer = ui('Frame', gui, {
+    Name = 'ESPOverlay', Size = UDim2.fromScale(1, 1),
+    BackgroundTransparency = 1, BorderSizePixel = 0, Active = false, ZIndex = 1,
 })
 local panel = ui('Frame', gui, {
     Position = UDim2.fromOffset(35, 90), Size = UDim2.fromOffset(340, 440),
-    BackgroundColor3 = C.bg, BorderSizePixel = 0, Active = true,
+    BackgroundColor3 = C.bg, BorderSizePixel = 0, Active = true, ZIndex = 3,
 })
 ui('UIStroke', panel, { Color = C.edge, Thickness = 1 })
 local header = ui('Frame', panel, {
@@ -142,25 +145,26 @@ renderPage = function(page)
             TextColor3 = C.text, BackgroundColor3 = C.item, Font = Enum.Font.Code,
             TextSize = 12, BorderSizePixel = 0,
         })
-        local function paint() btn.Text = 'Alvo: ' .. state.AimPart .. ' [trocar]' end
+        local function paint() btn.Text = 'Alvo: ' .. (state.AimPart == 'Head' and 'Cabeça' or 'Corpo') .. ' [trocar]' end
         connect(btn.Activated, function()
-            state.AimPart = state.AimPart == 'Head' and 'HumanoidRootPart' or 'Head'
+            state.AimPart = state.AimPart == 'Head' and 'Body' or 'Head'
             paint()
         end)
         paint()
     elseif page == 'visual' then
         caption('VISUAL / DESTAQUES', 0)
-        toggle('ESP', 'ESP Highlight', 27)
-        toggle('Crosshair', 'Crosshair', 69)
-        toggle('ShowFOV', 'Mostrar FOV', 111)
-        caption('Depende dos personagens no jogo.', 163)
+        toggle('ESP', 'ESP', 27)
+        toggle('ESPBox', 'Box / nome / vida', 69)
+        toggle('ESPTeam', 'ESP: checar equipe', 111)
+        toggle('Crosshair', 'Crosshair', 153)
+        toggle('ShowFOV', 'Mostrar FOV', 195)
     else
         caption('MISC / SYSTEM', 0)
         toggle('FPS', 'Mostrar FPS', 27)
         caption('Insert: mostrar/ocultar', 87)
         caption('Botão direito: mira se ativada', 119)
         caption('Reexecutar substitui sessão.', 162)
-        caption('verko. v1.1 / underground', 192)
+        caption('verko. v1.2', 192)
     end
 end
 for i, page in ipairs({ 'combat', 'visual', 'misc' }) do
@@ -184,7 +188,7 @@ end
 env.verko_cleanup = cleanup
 ui('TextLabel', panel, {
     Position = UDim2.new(0, 14, 1, -32), Size = UDim2.new(1, -110, 0, 26),
-    Text = 'private build / v1.1', Font = Enum.Font.Code, TextSize = 11,
+    Text = 'build / v1.2', Font = Enum.Font.Code, TextSize = 11,
     TextColor3 = C.mute, BackgroundTransparency = 1,
     TextXAlignment = Enum.TextXAlignment.Left,
 })
@@ -210,8 +214,19 @@ local cross = ui('TextLabel', gui, {
     Text = '+', TextSize = 20, Font = Enum.Font.Code,
     TextColor3 = C.text, BackgroundTransparency = 1,
 })
-local function opponent(p)
-    return p ~= me and (not state.Team or not me.Team or not p.Team or p.Team ~= me.Team)
+local function opponent(p, checkTeam)
+    if p == me then return false end
+    if not checkTeam or me.Neutral or p.Neutral or not me.Team or not p.Team then return true end
+    return p.Team ~= me.Team
+end
+local bodyParts = {'UpperTorso', 'Torso', 'LowerTorso', 'HumanoidRootPart'}
+local function aimParts(ch)
+    local parts = {}
+    for _, name in ipairs(state.AimPart == 'Head' and {'Head'} or bodyParts) do
+        local part = ch:FindFirstChild(name)
+        if part and part:IsA('BasePart') then parts[#parts + 1] = part end
+    end
+    return parts
 end
 local function wallClear(cam, character, part)
     local params = RaycastParams.new()
@@ -226,39 +241,111 @@ local function nearest(cam)
     for _, p in ipairs(Players:GetPlayers()) do
         local ch = p.Character
         local hum = ch and ch:FindFirstChildOfClass('Humanoid')
-        local part = ch and ch:FindFirstChild(state.AimPart)
-        if opponent(p) and hum and hum.Health > 0 and part and part:IsA('BasePart') then
-            local point, onScreen = cam:WorldToViewportPoint(part.Position)
-            local distance = (Vector2.new(point.X, point.Y) - middle).Magnitude
-            if onScreen and point.Z > 0 and distance < smallest
-                and (not state.Wall or wallClear(cam, ch, part)) then
-                chosen, smallest = part, distance
+        if opponent(p, state.Team) and hum and hum.Health > 0 then
+            for _, part in ipairs(aimParts(ch)) do
+                local point, onScreen = cam:WorldToViewportPoint(part.Position)
+                local distance = (Vector2.new(point.X, point.Y) - middle).Magnitude
+                if onScreen and point.Z > 0 and distance <= state.Radius
+                    and (not state.Wall or wallClear(cam, ch, part)) then
+                    if distance < smallest then chosen, smallest = part, distance end
+                    break -- Prefer chest/torso before alternate body parts.
+                end
             end
         end
     end
     return chosen
+end
+local function clearESP(p)
+    if highlights[p] then highlights[p]:Destroy(); highlights[p] = nil end
+    if overlays[p] then overlays[p].frame:Destroy(); overlays[p] = nil end
+end
+local function makeOverlay(p)
+    local frame = ui('Frame', espLayer, {
+        Name = 'ESP_' .. p.UserId, BackgroundTransparency = 1,
+        BorderSizePixel = 0, Visible = false, Active = false,
+    })
+    ui('UIStroke', frame, {Color = C.red, Thickness = 1.5, Transparency = 0})
+    local name = ui('TextLabel', frame, {
+        Position = UDim2.new(.5, 0, 0, -18), AnchorPoint = Vector2.new(.5, 0),
+        Size = UDim2.new(1, 100, 0, 16), Text = p.Name,
+        TextColor3 = C.text, TextStrokeTransparency = .3, TextSize = 12,
+        Font = Enum.Font.Code, BackgroundTransparency = 1,
+    })
+    local track = ui('Frame', frame, {
+        Position = UDim2.fromOffset(-5, 0), Size = UDim2.new(0, 3, 1, 0),
+        BorderSizePixel = 0, BackgroundColor3 = C.edge,
+    })
+    local health = ui('Frame', track, {
+        AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1),
+        Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(90, 205, 125),
+        BorderSizePixel = 0,
+    })
+    return {frame = frame, name = name, health = health}
 end
 local function refreshESP()
     for _, p in ipairs(Players:GetPlayers()) do
         if p ~= me then
             local ch = p.Character
             local hum = ch and ch:FindFirstChildOfClass('Humanoid')
-            local active = state.ESP and opponent(p) and ch and hum and hum.Health > 0
-            local marker = highlights[p]
-            if active then
-                if not marker then
-                    marker = ui('Highlight', workspace, {
-                        Name = 'verko_esp', FillColor = C.red,
-                        OutlineColor = C.text, FillTransparency = .82,
-                        OutlineTransparency = .2,
+            local active = state.ESP and opponent(p, state.ESPTeam) and ch
+                and ch:IsDescendantOf(workspace) and hum and hum.Health > 0
+            if not active then
+                clearESP(p)
+            else
+                local marker = highlights[p]
+                if not marker or not marker.Parent or marker.Adornee ~= ch then
+                    if marker then marker:Destroy() end
+                    marker = ui('Highlight', ch, {
+                        Name = 'verko_esp', Adornee = ch, Enabled = true,
+                        FillColor = C.red, OutlineColor = C.text,
+                        FillTransparency = .67, OutlineTransparency = 0,
                         DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
                     })
                     highlights[p] = marker
                 end
-                marker.Adornee = ch
-            elseif marker then
-                marker:Destroy()
-                highlights[p] = nil
+                if state.ESPBox and not overlays[p] then
+                    overlays[p] = makeOverlay(p)
+                elseif not state.ESPBox and overlays[p] then
+                    overlays[p].frame:Destroy()
+                    overlays[p] = nil
+                end
+            end
+        end
+    end
+end
+local function renderESP(cam)
+    for p, overlay in pairs(overlays) do
+        local ch = p.Character
+        local hum = ch and ch:FindFirstChildOfClass('Humanoid')
+        overlay.frame.Visible = false
+        if state.ESP and state.ESPBox and opponent(p, state.ESPTeam)
+            and ch and hum and hum.Health > 0 then
+            local cf, size = ch:GetBoundingBox()
+            local center = cam:WorldToViewportPoint(cf.Position)
+            if center.Z > 0 then
+                local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+                local valid = true
+                for _, x in ipairs({-1, 1}) do
+                    for _, y in ipairs({-1, 1}) do
+                        for _, z in ipairs({-1, 1}) do
+                            local point = cam:WorldToViewportPoint(cf:PointToWorldSpace(
+                                Vector3.new(size.X*x, size.Y*y, size.Z*z)*.5))
+                            if point.Z <= .05 then
+                                valid = false
+                            else
+                                minX, minY = math.min(minX, point.X), math.min(minY, point.Y)
+                                maxX, maxY = math.max(maxX, point.X), math.max(maxY, point.Y)
+                            end
+                        end
+                    end
+                end
+                local view = cam.ViewportSize
+                if valid and maxX > 0 and maxY > 0 and minX < view.X and minY < view.Y then
+                    overlay.frame.Position = UDim2.fromOffset(minX, minY)
+                    overlay.frame.Size = UDim2.fromOffset(math.max(2, maxX-minX), math.max(2, maxY-minY))
+                    overlay.health.Size = UDim2.fromScale(1, math.clamp(hum.Health / math.max(1, hum.MaxHealth), 0, 1))
+                    overlay.frame.Visible = true
+                end
             end
         end
     end
@@ -284,7 +371,7 @@ connect(UIS.InputBegan, function(input, captured)
     end
 end)
 connect(Players.PlayerRemoving, function(p)
-    if highlights[p] then highlights[p]:Destroy(); highlights[p] = nil end
+    clearESP(p)
 end)
 local elapsed, frames, espElapsed = 0, 0, 0
 connect(RunService.RenderStepped, function(dt)
@@ -303,7 +390,8 @@ connect(RunService.RenderStepped, function(dt)
         fps.Text = string.format('FPS: %d', math.floor(frames / elapsed + .5))
         frames, elapsed = 0, 0
     end
-    if espElapsed >= .2 then refreshESP(); espElapsed = 0 end
+    if espElapsed >= .1 then refreshESP(); espElapsed = 0 end
+    if next(overlays) then renderESP(cam) end
     if state.Aim and UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
         local part = nearest(cam)
         if part then
